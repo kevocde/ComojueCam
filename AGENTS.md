@@ -1,80 +1,81 @@
-# ComojueCam Agent Guide
+# AGENTS.md
 
-## Project Scope
+## Project overview
 
-ComojueCam is a minimal Android camera recorder written in Kotlin. It is intentionally limited and always have to use Android framework APIs over other Libs:
+ComojueCam is a minimal, zero-dependency, landscape-only fullscreen Android camera recorder written in Kotlin (`minSdk = 24`, `targetSdk = 37`, Java 11, AGP `9.4.1`).
+
+Use Android framework APIs exclusively unless explicitly requested otherwise:
 
 - `Camera2` for camera access and preview.
-- `MediaCodec` and `MediaMuxer` for H.264/MP4 video recording.
-- Native Android `Activity`, `SurfaceView`, `Canvas`, and `View` for the UI.
+- `MediaCodec` and `MediaMuxer` for H.264/MP4 loop recording.
+- Native `Activity`, `SurfaceView`, `Canvas`, and `View` for the retro-style UI.
+- Never add Compose, AndroidX, Material, AppCompat, CameraX, coroutines, or other third-party dependencies.
 
-The application is landscape-only, fullscreen, and uses a minimal retro-style overlay. Do not add Compose, AndroidX, Material, AppCompat, CameraX, or coroutine dependencies unless explicitly requested.
+## Build and verification commands
 
-## Repository Layout
+Run all commands from the repository root with the Gradle wrapper (`org.gradle.configuration-cache=true`):
 
-- `app/src/main/java/dev/polyrics/comojuecam/MainActivity.kt`: activity composition, permissions, and feature coordination.
-- `app/src/main/java/dev/polyrics/comojuecam/camera/CameraController.kt`: Camera2 lifecycle and capture sessions.
-- `app/src/main/java/dev/polyrics/comojuecam/recording/`: recording settings, MediaCodec buffer, and MP4 clips.
-- `app/src/main/java/dev/polyrics/comojuecam/sensor/CollisionDetector.kt`: accelerometer-based collision detection.
-- `app/src/main/java/dev/polyrics/comojuecam/telemetry/`: optional WebSocket telemetry (TEL tab): sensor collector in screen-frame axes, file-based outbox with backoff retries, zero-dependency RFC 6455 client. See `docs/decisions.md` for rationale.
-- `app/src/main/java/dev/polyrics/comojuecam/sound/CollisionSound.kt`: generated collision alert tones.
-- `app/src/main/java/dev/polyrics/comojuecam/storage/RecordingStorage.kt`: public video storage through MediaStore.
-- `app/src/main/java/dev/polyrics/comojuecam/ui/`: native retro overlay, panels, and low-power display.
-- `app/src/main/AndroidManifest.xml`: camera permission, landscape activity, and launcher declaration.
-- `app/src/main/res/drawable/ic_launcher.xml`: minimal launcher icon.
-- `app/build.gradle.kts`: Android build configuration and release shrinking.
-- `gradle/libs.versions.toml`: plugin version catalog; keep it dependency-free apart from required build plugins.
+- Debug APK: `./gradlew :app:assembleDebug`
+- Release APK (R8 + resource shrinking): `./gradlew :app:assembleRelease`
+- Release APK output & size check: `ls -lh app/build/outputs/apk/release/app-release-unsigned.apk`
 
-## Build And Verify
+Build-time `TELEMETRY_URL` resolution order (default `ws://10.0.2.2:8080`):
+1. Environment variable `TELEMETRY_URL`
+2. Gradle property `telemetryUrl` (e.g. `-PtelemetryUrl=...` or `~/.gradle/gradle.properties`)
+3. `local.properties` (`telemetryUrl=...`)
 
-Use the Gradle wrapper from the project root:
+## Repository layout and boundaries
 
-```bash
-./gradlew :app:assembleDebug
-./gradlew :app:assembleRelease
-```
+- `app/src/main/java/dev/polyrics/comojuecam/MainActivity.kt`: activity lifecycle, permissions, and feature coordination.
+- `app/src/main/java/dev/polyrics/comojuecam/camera/`: Camera2 lifecycle and capture sessions.
+- `app/src/main/java/dev/polyrics/comojuecam/recording/`: recording settings, `MediaCodec` loop buffer, backoff, and MP4 clip writing.
+- `app/src/main/java/dev/polyrics/comojuecam/sensor/`: accelerometer-based collision detection.
+- `app/src/main/java/dev/polyrics/comojuecam/sound/`: synthesized collision alert tones.
+- `app/src/main/java/dev/polyrics/comojuecam/storage/`: public video export (`Movies/ComojueCam`) via `MediaStore` (API 29+) or legacy external storage (API 24-28).
+- `app/src/main/java/dev/polyrics/comojuecam/telemetry/`: optional WebSocket telemetry (`TEL` tab), screen-frame sensor collector, file-based outbox (`filesDir/telemetry_outbox/`), and zero-dependency RFC 6455 client.
+- `app/src/main/java/dev/polyrics/comojuecam/ui/`: `Canvas`-drawn retro overlay, settings/save panels, and low-power idle display.
+- `app/src/main/AndroidManifest.xml`: permissions, landscape-locked activity, and launcher entry.
+- `app/src/main/keepRules/rules.keep`: R8 keep rules.
+- `app/build.gradle.kts` & `gradle/libs.versions.toml`: build config and plugin catalog (keep dependency-free).
+- `docs/decisions.md`: chronological architectural decision log; read before changing existing behavior.
 
-The telemetry server URL is a build-time value: env `TELEMETRY_URL`, or `telemetryUrl=` in
-`local.properties` / a gradle property, default `ws://10.0.2.2:8080`.
+### Architecture guardrails
 
-The optimized release APK is generated at:
-
-```text
-app/build/outputs/apk/release/app-release-unsigned.apk
-```
-
-Always run at least `assembleRelease` after code or manifest changes. A physical Android device is required to verify camera and hardware encoder behavior.
-
-## Implementation Rules
-
-- Keep the APK as small as possible.
-- Prefer framework APIs over third-party libraries.
-- Do not add image assets for UI elements; draw simple UI elements with `Canvas`, except if the user explicitly requests it.
-- Do not request audio or storage permissions unless the recording design explicitly requires them.
-- Store recordings in app-specific storage unless a user-visible media export is requested.
+- Keep the release APK minimal; preserve R8 optimization and resource shrinking.
+- Draw UI elements with `Canvas`; do not add image assets for UI unless explicitly requested.
 - Preserve landscape orientation and immersive fullscreen behavior.
-- Keep camera work on the camera `HandlerThread`; avoid blocking the UI thread.
-- Release `CameraDevice`, `CameraCaptureSession`, `MediaCodec`, `MediaMuxer`, and `Surface` resources on every shutdown path.
-- Use R8 and resource shrinking for release builds.
+- Never block the UI thread: keep camera, encoding, and telemetry network I/O on dedicated `HandlerThread`s.
+- Release `CameraDevice`, `CameraCaptureSession`, `MediaCodec`, `MediaMuxer`, and `Surface` on every shutdown path.
+- Keep internal buffers and telemetry outbox in app-specific storage; only export user-saved clips to public media storage via `RecordingStorage`.
 
-## Change Checklist
+## Code style
 
-1. Check whether the change adds a dependency or resource that can be avoided with a framework API.
-2. Build both debug and release variants when changing Kotlin, the manifest, or Gradle configuration.
-3. Check the release APK size after dependency or resource changes.
-4. Test camera permission denial, preview startup, recording start/stop, and activity destruction on a physical device.
+- Follow official Kotlin style (`kotlin.code.style=official`).
+- Write all code, identifiers, comments, and commit messages in English.
+- Apply KISS, OOP (abstraction, encapsulation, inheritance, polymorphism), and SOLID principles.
+- Keep classes and functions small, focused on a single responsibility, with clear, descriptive names.
+- Avoid redundant comments; keep necessary comments brief and focused on *why*.
 
-## Code Rules
-1. KISS for all the code
-2. POO principes to the limit: abstraction, encapsulation, inheritance, and polymorphism.
-3. SOLID for all.
-4. Code Human-Understandable, keep the functions short, prioritizing the little classes and functions for do one thing or groups of related things, good code indentation.
-5. Clean-Code all the time, Variables, functions, and classes should have meaningful names.
-6. Don't put comments to all, and if you do include them, keep them short.
-7. English first, all the code have to be in English
+## Testing instructions
 
-## Workflow
-1. `main` is the main branch, so always fork it when adding new features, fix bux or whatever thing.
-2. Merge directly to `main` is bad, use pull request or suggest to the user do a pull request.
-3. Do commits with less of 200 lines (no strict), and less of 10 files.
-4. SSD for all, and TDD, do the test first and then the code.
+- This repository is intentionally dependency-free and has no unit or instrumentation test libraries configured (see `docs/decisions.md`). Do not add test dependencies unless explicitly requested.
+- If tests are explicitly requested or configured for a change, follow TDD (write tests before implementation).
+- Before completing any Kotlin, manifest, or Gradle change:
+  1. Verify no dependency or resource was added when a framework API suffices.
+  2. Run `./gradlew :app:assembleDebug` and `./gradlew :app:assembleRelease` until both succeed.
+  3. Check the release APK size whenever dependencies, keep rules, or resources change.
+- Physical Android device verification is required for camera and hardware encoder changes: test camera permission denial/grant, preview startup, recording start/stop, clip save, and activity destruction.
+
+## Security and permissions
+
+- Never commit secrets, personal telemetry endpoints, or local machine overrides (`local.properties`, `~/.gradle/gradle.properties`, `.env`).
+- Keep `android:allowBackup="false"` in `AndroidManifest.xml`.
+- Only declared permissions are allowed: `CAMERA`, `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_FINE_LOCATION` (requested at runtime only when telemetry is enabled), and `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion="28"` for legacy clip export). Do not add audio or additional permissions unless explicitly required.
+
+## PR and git instructions
+
+- Always branch from `main` for features, bug fixes, or documentation changes.
+- Never merge directly into `main`; open a pull request or instruct the user to create one.
+- Align on expected behavior before implementing non-trivial changes (SDD).
+- Keep commits small and focused (target fewer than 200 changed lines and fewer than 10 files per commit).
+- Record significant architectural trade-offs or behavior changes at the top of `docs/decisions.md`.
